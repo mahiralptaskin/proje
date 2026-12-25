@@ -12,4 +12,14 @@ int main() {
         std::cout << i << " ";
     }
     std::cout << "\n";
+
+    // for test "Configuration"
+    vector<int> chosen;
+    for (int i = 0; i < input.stationc; i++) {
+        int elem;
+        assert(cin >> elem);
+        chosen.push_back(elem);
+    }
+
+    cout << calculate_score(input, pp, chosen) << "\n";
 }
