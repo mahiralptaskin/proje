@@ -1,14 +1,15 @@
 #!/usr/bin/env python3
-"""Ham CSV'lerden node ağırlıklarını hesaplar, asıl uygulamanın girdisini hazırlar.
+"""veri/ klasöründeki ham CSV'lerden asıl uygulamanın (algorithm/) girdisini hazırlar.
 
-    python hazirla.py                                             # yüzdeleri sorar
-    python hazirla.py --trafik 40 --nufus 20 --trafo 10 --kapsama 30
+    python hazirla.py                       # her şeyi sorar
+    python hazirla.py --trafik 30 --nufus 0 --trafo 10 --ceza 20 --kapsama 40
 
-Etkenler yüzdedir, toplamları 100 olmalı. Her etken önce 0-1 arasına getirilir:
+1. Yol grafını temizler: uzun edge'leri böler, en büyük SCC'yi tutar.
+2. Her etkenin ham miktarını, bulunduğu yerdeki node'a yazar.
+3. Grafı, etkenleri ve adayları uygulamanın okuduğu formatta dosyaya yazar.
 
-    agirlik[v] = (trafik% * trafik[v] + nufus% * nufus[v] + trafo% * trafo[v]) / 100
-
-Kapsama yüzdesi burada hesaba katılmaz, asıl uygulamaya olduğu gibi aktarılır.
+Mesafeyle azalma, 0-1 arasına getirme ve yüzdelerle çarpma burada YAPILMAZ,
+hepsi asıl uygulamanın işi. Script yalnızca "nerede ne kadar var" bilgisini verir.
 """
 
 import argparse
@@ -19,31 +20,45 @@ from pathlib import Path
 import numpy as np
 import pandas as pd
 from scipy.sparse import csr_array
-from scipy.sparse.csgraph import connected_components, dijkstra
+from scipy.sparse.csgraph import connected_components
 from scipy.spatial import cKDTree
 
-LAMBDA_T = 200  # m, trafik etkisinin yarıya indiği mesafe
-LAMBDA_A = 200  # m, trafo etkisinin yarıya indiği mesafe
-L = 100         # m, en uzun edge
-S = 300         # m, nüfus pikselini node'a bağlama sınırı
+KOK = Path(__file__).parent
 
+L = 100  # m, en uzun edge
+S = 300  # m, nüfus pikselini node'a bağlama sınırı
+
+# Yol sınıfının trafik yoğunluğu. Ölçüm değil, birimsiz bir tahmin.
 HACIM = {
     "motorway": 100, "trunk": 80, "primary": 60, "secondary": 35, "tertiary": 20,
     "unclassified": 10, "residential": 5, "living_street": 3, "service": 2,
 }
 ETKENLER = {
-    "trafik": "Trafik (yakındaki yolların yoğunluğu)",
+    "trafik": "Trafik",
     "nufus": "Nüfus",
     "trafo": "Trafoya yakınlık",
+    "ceza": "Mevcut istasyonlara yakınlık cezası",
     "kapsama": "Kapsama (maximum coverage)",
 }
+# m, etkinin yarıya indiği mesafe. Kapsama, seçilen talebin mesafesini kullanır.
+YARILANMA = {"trafik": 200, "nufus": 350, "trafo": 200, "ceza": 350}
+
+CEZA_BIRIMLERI = ("istasyon", "soket")
+TALEPLER = ("trafik", "nufus")
 
 
-# ------------------------------------------------------------------ yüzdeler
+# ------------------------------------------------------------ kullanıcı girdisi
 
 def yuzde(metin):
     x = float(metin.strip().strip("%").strip().replace(",", "."))
     if not 0 <= x <= 100:
+        raise ValueError
+    return x
+
+
+def pozitif(metin):
+    x = int(metin)
+    if x < 1:
         raise ValueError
     return x
 
@@ -66,6 +81,14 @@ def yuzdeleri_sor():
         if toplam_100(yuzdeler):
             return yuzdeler
         print(f"Toplam %{sum(yuzdeler.values()):g} oldu, 100 olmalı. Baştan girelim.")
+
+
+def secenek_sor(soru, secenekler):
+    """Boş bırakılırsa ilk seçenek."""
+    while True:
+        cevap = input(f"{soru} ({'/'.join(secenekler)}) [{secenekler[0]}]: ").strip().lower()
+        if cevap in ("", *secenekler):
+            return cevap or secenekler[0]
 
 
 # ---------------------------------------------------------------------- graf
@@ -132,96 +155,126 @@ def graf_kur(nodes, edges):
 
 # ------------------------------------------------------------------ etkenler
 
-def hissedilen_trafik(g):
-    """max_e( hacim[e] * 2^(-d(e,v) / LAMBDA_T) ), ileri grafta."""
-    kaynak = np.zeros(g.n)
-    np.maximum.at(kaynak, g.u, g.hacim)
-    np.maximum.at(kaynak, g.v, g.hacim)
-    # max(hacim * 2^(-d/λ)) = en kısa yol: hacim farkı, sanal kaynaktan ek mesafe olur.
-    # +1: sıfır ağırlıklı edge seyrek matriste kaybolmasın.
-    ek = LAMBDA_T * np.log2(kaynak.max() / kaynak) + 1
-    u = np.concatenate([g.u, np.full(g.n, g.n)])
-    v = np.concatenate([g.v, np.arange(g.n)])
-    m = csr_array((np.concatenate([g.uzunluk, ek]), (u, v)), shape=(g.n + 1, g.n + 1))
-    d = dijkstra(m, indices=g.n)[:g.n] - 1
-    return kaynak.max() * 2 ** (-d / LAMBDA_T)
-
-
-def node_nufusu(g, xy, piksel_xy, kisi):
-    normal = np.zeros(g.n, bool)  # otoyol dışında bir yola değen node'lar
+def bagla(g, noktalar):
+    """Her nokta için (en yakın node, kuş uçuşu uzaklık). Otoyol node'ları sayılmaz,
+    otoyolun kenarındaki bir yere otoyolun ortasından girilemez."""
+    normal = np.zeros(g.n, bool)
     normal[g.u[~g.otoyol]] = normal[g.v[~g.otoyol]] = True
-    aday = np.flatnonzero(normal)
-    d, i = cKDTree(xy[aday]).query(piksel_xy)
+    normal = np.flatnonzero(normal)
+    merkez = g.latlon.mean(axis=0)
+    d, i = cKDTree(metreye(g.latlon[normal], merkez)).query(
+        metreye(noktalar[["lat", "lon"]], merkez))
+    return normal[i], d
+
+
+def trafik_miktari(g):
+    """Her edge'in hacim * km'sini iki ucuna yarı yarıya paylaştırır.
+
+    Uzunlukla çarpıldığı için bir yolun toplamı, kaç parçaya bölündüğüne bağlı değildir."""
+    yari = g.hacim * g.uzunluk / 1000 / 2
+    return (np.bincount(g.u, weights=yari, minlength=g.n)
+            + np.bincount(g.v, weights=yari, minlength=g.n))
+
+
+def nufus_miktari(g, nufus):
+    """Her pikselin nüfusunu en yakın node'a yazar, S'den uzaktakileri atar."""
+    node, d = bagla(g, nufus)
+    kisi = nufus["kisi"].to_numpy()
     yakin = d <= S
     print(f"  Node'a bağlanan nüfus: {kisi[yakin].sum():,.0f} / {kisi.sum():,.0f}")
-    return np.bincount(aday[i[yakin]], weights=kisi[yakin], minlength=g.n)
+    return np.bincount(node[yakin], weights=kisi[yakin], minlength=g.n)
 
 
-def etkenleri_hesapla(g, nufus, trafo):
-    """Her etken için N uzunluğunda, 0-1 arası bir dizi."""
-    merkez = g.latlon.mean(axis=0)
-    xy = metreye(g.latlon, merkez)
-    kisi = node_nufusu(g, xy, metreye(nufus[["lat", "lon"]], merkez),
-                       nufus["kisi"].to_numpy())
-    d_trafo, _ = cKDTree(metreye(trafo[["lat", "lon"]], merkez)).query(xy)
-    return {
-        "trafik": hissedilen_trafik(g) / max(HACIM.values()),
-        "nufus": kisi / kisi.max(),
-        "trafo": 2 ** (-d_trafo / LAMBDA_A),
-    }
-
-
-def agirliklari_hesapla(etkenler, yuzdeler):
-    return sum(yuzdeler[ad] * deger for ad, deger in etkenler.items()) / 100
-
-
-def en_yakin_node(g, noktalar):
-    merkez = g.latlon.mean(axis=0)
-    _, i = cKDTree(metreye(g.latlon, merkez)).query(
-        metreye(noktalar[["lat", "lon"]], merkez))
-    return i
+def nokta_miktari(g, noktalar, agirlik=None):
+    """Her noktayı en yakın node'a yazar: nokta sayısı ya da agirlik toplamı."""
+    return np.bincount(bagla(g, noktalar)[0], weights=agirlik, minlength=g.n)
 
 
 # --------------------------------------------------------------------- çıktı
 
-def cikti_yaz(g, agirlik, yuzdeler, otopark_node, istasyon_node, soket):
-    """TODO: asıl uygulamanın girdi formatı belli olunca yazılacak."""
-    print("\nÇıktı yazılmadı: asıl uygulamanın girdi formatı henüz belli değil.")
+def cikti_yaz(yol, g, etkenler, kapsama, adaylar, k):
+    """algorithm/input.hpp'deki Input'un okuduğu format. Etken: (yarılanma, yüzde, miktarlar)
+
+        node_sayisi edge_sayisi etken_sayisi aday_sayisi istasyon_sayisi
+        yarilanma yuzde w_0 ... w_(n-1)      her etken için bir satır, ceza yüzdesi negatif
+        yarilanma yuzde w_0 ... w_(n-1)      kapsama
+        from to uzunluk                      her edge için bir satır
+        aday_0 aday_1 ...
+    """
+    with open(yol, "w", encoding="utf-8") as f:
+        f.write(f"{g.n} {len(g.u)} {len(etkenler)} {len(adaylar)} {k}\n")
+        for yarilanma, yuzdesi, miktar in [*etkenler, kapsama]:
+            f.write(f"{yarilanma} {yuzdesi!r} " + " ".join(f"{x:.8g}" for x in miktar) + "\n")
+        f.writelines(f"{u} {v} {uz:.3f}\n" for u, v, uz in zip(g.u, g.v, g.uzunluk))
+        f.write(" ".join(map(str, adaylar)) + "\n")
 
 
 def main():
-    p = argparse.ArgumentParser(description="Node ağırlıklarını hesaplar.")
-    p.add_argument("--veri", type=Path, default=Path(__file__).parent / "veri")
+    p = argparse.ArgumentParser(
+        description="Asıl uygulamanın girdisini hazırlar. Yüzde verilmezse hepsini sorar.")
     for ad, aciklama in ETKENLER.items():
         p.add_argument(f"--{ad}", type=yuzde, metavar="YÜZDE", help=aciklama)
+    p.add_argument("--ceza-birimi", choices=CEZA_BIRIMLERI,
+                   help="ceza neye göre artsın (varsayılan: istasyon)")
+    p.add_argument("--kapsama-talebi", choices=TALEPLER,
+                   help="kapsanan şey ne olsun (varsayılan: trafik)")
+    p.add_argument("--k", type=pozitif, default=1, help="yeni istasyon sayısı (varsayılan: 1)")
+    p.add_argument("--veri", type=Path, default=KOK / "veri")
+    p.add_argument("--cikti", type=Path, default=KOK / "algorithm" / "izmit.in")
     a = p.parse_args()
 
     yuzdeler = {ad: getattr(a, ad) for ad in ETKENLER}
     if all(y is None for y in yuzdeler.values()):
         yuzdeler = yuzdeleri_sor()
+        if yuzdeler["ceza"] and not a.ceza_birimi:
+            a.ceza_birimi = secenek_sor("Ceza neye göre artsın?", CEZA_BIRIMLERI)
+        if yuzdeler["kapsama"] and not a.kapsama_talebi:
+            a.kapsama_talebi = secenek_sor("Kapsanan şey ne olsun?", TALEPLER)
     elif None in yuzdeler.values():
-        p.error("ya dört yüzdeyi de ver ya da hiçbirini verme")
+        p.error("ya beş yüzdeyi de ver ya da hiçbirini verme")
     elif not toplam_100(yuzdeler):
         p.error(f"yüzdelerin toplamı {sum(yuzdeler.values()):g}, 100 olmalı")
+    ceza_birimi = a.ceza_birimi or CEZA_BIRIMLERI[0]
+    talep = a.kapsama_talebi or TALEPLER[0]
 
     csv = {ad: pd.read_csv(a.veri / f"{ad}.csv")
            for ad in ("nodes", "edges", "otopark", "istasyon", "nufus", "trafo")}
 
     print("\nGraf")
     g = graf_kur(csv["nodes"], csv["edges"])
-    etkenler = etkenleri_hesapla(g, csv["nufus"], csv["trafo"])
-    agirlik = agirliklari_hesapla(etkenler, yuzdeler)
-    otopark_node = en_yakin_node(g, csv["otopark"])
-    istasyon_node = en_yakin_node(g, csv["istasyon"])
 
-    print("\nAdayların değerleri (0-1)    ortanca    en büyük")
-    for ad, deger in [*etkenler.items(), ("agirlik", agirlik)]:
-        d = deger[otopark_node]
-        print(f"  {ad:<24} {np.median(d):>10.3f} {d.max():>11.3f}")
-    print(f"  kapsama: %{yuzdeler['kapsama']:g}, asıl uygulamaya aktarılacak")
+    # Aynı node'a düşen otoparklar tek aday olur.
+    otopark_node, _ = bagla(g, csv["otopark"])
+    adaylar = np.unique(otopark_node)
+    print(f"  {len(csv['otopark'])} otopark, {len(adaylar)} aday")
+    if a.k > len(adaylar):
+        p.error(f"--k {a.k}, aday sayısından ({len(adaylar)}) büyük olamaz")
 
-    cikti_yaz(g, agirlik, yuzdeler, otopark_node, istasyon_node,
-              csv["istasyon"]["soket"].to_numpy())
+    miktar = {
+        "trafik": trafik_miktari(g),
+        "nufus": nufus_miktari(g, csv["nufus"]),
+        "trafo": nokta_miktari(g, csv["trafo"]),
+        "ceza": nokta_miktari(g, csv["istasyon"],
+                              csv["istasyon"]["soket"] if ceza_birimi == "soket" else None),
+    }
+
+    print("\nEtken       yüzde  yarılanma  toplam miktar")
+    birim = {"trafik": "hacim*km", "nufus": "kişi", "trafo": "trafo", "ceza": ceza_birimi}
+    for ad, m in miktar.items():
+        print(f"  {ad:<9} {yuzdeler[ad]:>5g} {YARILANMA[ad]:>8} m  {m.sum():>12,.0f} {birim[ad]}")
+    print(f"  {'kapsama':<9} {yuzdeler['kapsama']:>5g} {YARILANMA[talep]:>8} m  (talep: {talep})")
+
+    # Yüzdesi 0 olan etken puanı değiştirmez, uygulamayı boşuna yavaşlatmasın.
+    etkenler = [(YARILANMA[ad], -yuzdeler[ad] if ad == "ceza" else yuzdeler[ad], m)
+                for ad, m in miktar.items() if yuzdeler[ad] > 0]
+    kapsama = (YARILANMA[talep], yuzdeler["kapsama"], miktar[talep])
+    cikti_yaz(a.cikti, g, etkenler, kapsama, adaylar, a.k)
+
+    # Uygulama node id verir, bu dosya onu haritadaki otoparka geri çevirir.
+    aday_csv = a.cikti.with_name(a.cikti.stem + "_adaylar.csv")
+    csv["otopark"].assign(node=otopark_node)[["node", "lat", "lon"]].sort_values(
+        "node", kind="stable").to_csv(aday_csv, index=False, lineterminator="\n")
+    print(f"\nYazıldı: {a.cikti}\n         {aday_csv}")
 
 
 if __name__ == "__main__":

@@ -21,5 +21,7 @@ int main() {
         chosen.push_back(elem);
     }
 
-    cout << calculate_score(input, pp, chosen) << "\n";
+    double score = calculate_score(input, pp, chosen);
+    assert(abs(score - calculate_score_fast(input, pp, chosen)) < 1e-9);
+    cout << score << "\n";
 }

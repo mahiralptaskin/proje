@@ -7,8 +7,9 @@ Tek tek konumlara değil, **konfigürasyonlara** (K istasyonluk kümelere) puan 
 
 ## Çalışma şekli
 
-- Algoritmayı kimin yazacağı kesinleşmedi. `F(S)`, greedy veya SA'yı yazmaya başlamadan önce sor:
-  kullanıcı mı yazacak, sen mi, birlikte mi?
+- `algorithm/` altındaki C++ kodunu kullanıcı yazar, istemedikçe değiştirme.
+  Python betikleri (`veri_cek.py`, `hazirla.py`) sende.
+- `.gitignore` bilerek yok, ekip her şeyi görsün diye. Ekleme.
 - Yardım beklenen yerler: brute force ile heuristiğin karşılaştırılması ve debug.
 - Debug'da önce sebebi göster, sonra düzeltmeyi öner. Kullanıcının kodunu baştan yazma.
 - Modeli (formüller, kısıtlar) sormadan değiştirme. Parametre değerleri değişebilir.
@@ -29,78 +30,71 @@ Tek tek konumlara değil, **konfigürasyonlara** (K istasyonluk kümelere) puan 
 
 Betik İzmit için gerçek veriyle çalıştırıldı (2026-12-24). Mevcut istasyonlar EPDK listesinden gelir
 (yalnızca halka açık olanlar); EPDK alınamazsa OSM'ye düşer ve uyarır, o liste çok eksiktir.
-Veri ham gelir: edge bölme, SCC ve node'a bağlama C++ tarafında.
+
+`hazirla.py` bu CSV'lerden C++ uygulamasının girdisini üretir: `algorithm/izmit.in` ve node id'lerini
+otoparklara geri çeviren `algorithm/izmit_adaylar.csv`. Girdi formatı `cikti_yaz()`'da yazılı,
+`algorithm/input.hpp` ile aynı kalmalı.
 
 ## Algoritma
 
-"istasyon" = adaylar (`0..A-1`, seçilebilir) + mevcutlar (`A..A+B-1`, hep açık).
-`S` yalnızca adaylardan oluşur, |S| = K.
+`S`, adaylardan (otoparklar) seçilen K istasyon. Mevcut istasyonlar seçilemez, yalnızca ceza etkenidir.
 
-### 1. Hazırlık (bir kez, bu sırayla)
-
-```
-1. Yönlü yol grafını kur, L'den uzun edge'leri böl
-2. En büyük SCC dışındakileri sil
-3. hacim[e] = yol sınıfından
-4. nufus[v]: her piksel en yakın node'a (motorway hariç, en fazla s uzakta)
-5. dugum[i]: her otopark ve mevcut istasyon en yakın node'a
-
-6. hissedilen[v] = max_e( hacim[e] * 2^(-d(e,v) / λ_t) )     // ileri graf, multi-source Dijkstra
-7. erisim[i]     = ters grafta dugum[i]'den Dijkstra, R'de dur
-                   -> (d, v) listesi, yakından uzağa
-
-8. trafik[i]  = 2^(-((hissedilen[dugum[i]] - μ) / σ)^2)
-   altyapi[i] = 2^(-d(i, en yakın trafo, kuş uçuşu) / λ_a)
-   kalite[i]  = w_1*trafik[i] + w_2*altyapi[i]                // yalnızca adaylar
-```
-
-### 2. Puan
+### 1. Hazırlık (`hazirla.py`)
 
 ```
-F(S):
-    kalanN = nufus, kalanC = C, toplam = 0
-    S ve mevcutların erisim listelerini mesafeye göre birleştir (heap)
-    her (d, v, i):
-        t = min(kalanN[v], kalanC[i])
-        toplam += t * 2^(-d / λ_n)
-        kalanN[v] -= t, kalanC[i] -= t
-    return toplam + Σ kalite[i]      // i ∈ S
+1. Yönlü yol grafını kur, L'den uzun edge'leri böl, en büyük SCC'yi tut
+2. Her etkenin ham miktarını node'lara yaz (w[v]):
+     trafik : her edge'in hacim * km'si, yarısı bir ucuna yarısı diğerine
+     nufus  : her piksel en yakın node'a (en fazla s uzakta)
+     trafo  : en yakın node'a, trafo sayısı
+     ceza   : mevcut istasyonlar en yakın node'a, istasyon ya da soket sayısı
+3. Otoparkları en yakın node'a bağla, tekrarları sil
 ```
 
-Yakından uzağa atama, gerçek optimum atamanın (min-cost flow) yaklaşık halidir.
+"En yakın node" kuş uçuşudur, yalnızca otoyola değen node'lar sayılmaz.
+
+### 2. Puan (`algorithm/`, 0-100 arası)
+
+```
+ham_k(i)  = Σ_v w_k[v] * 2^(-d(v,i) / λ_k)                      // d: yol mesafesi, ters grafta Dijkstra
+x_k(i)    = ham_k(i) / max_aday ham_k
+puan(i)   = Σ_k yuzde_k * x_k(i)                                 // cezada x yerine 1 - x
+kapsam(S) = Σ_v w[v] * 2^(-min_{i∈S} d(v,i) / λ)                 // her node bir kez, en yakın istasyonla
+F(S)      = ortalama_{i∈S} puan(i) + yuzde_kapsama * kapsam(S) / (tek başına en iyi K adayın kapsam toplamı)
+```
+
+Yüzdeleri kullanıcı verir, toplamları 100'dür. Girdi dosyasında ceza yüzdesi negatif yazılır.
 
 ### 3. Arama
 
-Greedy ile K istasyon seç, sonra simulated annealing: birini çıkar, birini koy.
-`Δ > 0` ise veya `e^(Δ/T)` olasılıkla kabul et, en iyiyi sakla.
+K = 1 için bütün adaylar denenir (`Solution_k1`). K > 1 henüz yazılmadı; plan: greedy ile K istasyon
+seç, sonra simulated annealing (birini çıkar, birini koy), en iyiyi sakla.
 
-## Parametreler (başlangıç tahminleri)
-
-Hepsi tek yerde `constexpr` olsun.
+## Parametreler (başlangıç tahminleri, `hazirla.py`'nin başında)
 
 | Sembol | Değer | Anlamı |
 |---|---|---|
-| λ_t, λ_n, λ_a | 200, 350, 200 m | etkinin yarıya indiği mesafe |
-| μ, σ | 30, 17 | ideal trafik; puanı 0.5'e indiren sapma |
-| w_1, w_2 | 500, 300 | kişi cinsinden değer |
-| C | 7000 (yeni), soket * 1700 (mevcut) | kişi kapasitesi |
-| K | 10 | yeni istasyon sayısı |
-| T | 500 -> 10 | SA sıcaklığı |
-| L, s, R | 100, 300, 2000 m | en uzun edge, piksel bağlama sınırı, erişim sınırı |
+| λ | trafik 200, nufus 350, trafo 200, ceza 350 m | etkinin yarıya indiği mesafe |
+| L, s | 100, 300 m | en uzun edge, piksel bağlama sınırı |
 
-`hacim` birimsiz ve uydurma bir ölçektir, μ ve σ da aynı ölçektedir:
+Kapsama, seçilen talebin (trafik ya da nüfus) ağırlığını ve λ'sını kullanır.
+
+`hacim` birimsiz ve uydurma bir ölçektir:
 motorway 100, trunk 80, primary 60, secondary 35, tertiary 20, unclassified 10,
 residential 5, living_street 3, service 2.
 
 ## Kararların sebepleri
 
-- **Neden toplam değil `max`?** Bir yolun ardışık edge'lerinden aynı arabalar geçer; toplam onları
-  tekrar sayar ve sonucu edge bölme uzunluğuna bağlar.
-- **Neden kapasite?** Yakın istasyonlar aynı nüfusu paylaştığı için birbirini zayıflatır, ama çok
-  yoğun yerde birden fazla istasyon yine anlamlı kalır. Ayrı bir minimum mesafe kısıtı yok.
+- **Trafik neden uzunlukla çarpılıyor?** Uygulama node'ları topluyor. Çarpılmasaydı sonuç, bir yolun
+  kaç node'a bölündüğüne bağlı olurdu.
+- **Neden 0-1'e getirme node'larda değil adaylarda?** Etkenlerin toplamları çok farklı. Node'larda
+  yapılırsa eşit yüzdede bile biri diğerini ezer.
+- **Neden kapsama?** Yakın istasyonlar aynı talebi paylaştığı için birbirini zayıflatır. Ayrı bir
+  minimum mesafe kısıtı yok.
+- **Neden ceza ayrı bir etken?** Talep yeterince yüksekse mevcut istasyonun yakını da seçilebilsin.
 - **Neden ters graf?** İnsanlar istasyona geliyor (v -> i).
 - **Kuş uçuşu mesafe tehlikeli:** İzmit Körfezi'nin karşı kıyısı ve bölünmüş yolun karşısı yakın
-  görünür. Yalnızca trafo mesafesinde ve node'a bağlarken kullanılıyor.
+  görünür. Yalnızca node'a bağlarken kullanılıyor.
 - **Park bir puan değil, aday olma şartı.** Otopark kapasitesi ve AC/DC ayrımı bilerek yok.
 
 ## Doğrulama
@@ -109,12 +103,13 @@ residential 5, living_street 3, service 2.
   yazdırdığıyla aynı çıkmalı.
 - `Σ nufus[v]`, `nufus.csv` toplamından en fazla bağlanamayan pikseller kadar az olmalı.
 - 20 aday ve K = 3 ile 1140 konfigürasyonun hepsini dene; SA aynı sonucu bulmalı.
-- Küçük örnekte `F`'nin atamasını gerçek min-cost flow ile karşılaştır, farkı raporla.
+- `calculate_score_fast`, yavaş ama basit `calculate_score` ile aynı sonucu vermeli.
 - Artımlı `Δ` yazılırsa her adımda baştan hesaplanan `F` ile karşılaştıran bir debug modu ekle.
-- Parametreleri biraz oynat: seçilen noktalar tamamen değişiyorsa sonuç güvenilir değildir.
+- λ ve `hacim` tahminlerini ±%5 (ve ±%20) oynat, her adayın seçilme sıklığına bak. Yüzdeleri oynatma,
+  onlar kullanıcının tercihi.
 
 ## Sona bırakılanlar
 
 - Otoparkı en yakın node yerine gerçek girişlerine bağlamak (`girisler[i]`: poligona değen yollar,
   yaya yolları ve access=private/no hariç). Şimdilik en yakın node.
-- Gerçek trafik verisi bulunursa yalnızca `hacim`, μ ve σ değişir.
+- Gerçek trafik verisi bulunursa yalnızca `hacim` değişir.
