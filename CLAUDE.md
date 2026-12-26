@@ -8,7 +8,7 @@ Tek tek konumlara değil, **konfigürasyonlara** (K istasyonluk kümelere) puan 
 ## Çalışma şekli
 
 - `algorithm/` altındaki C++ kodunu kullanıcı yazar, istemedikçe değiştirme.
-  Python betikleri (`veri_cek.py`, `hazirla.py`) sende.
+  Python betikleri (`veri_cek.py`, `hazirla.py`, `haritala.py`, `duyarlilik.py`) sende.
 - `.gitignore` bilerek yok, ekip her şeyi görsün diye. Ekleme.
 - Yardım beklenen yerler: brute force ile heuristiğin karşılaştırılması ve debug.
 - Debug'da önce sebebi göster, sonra düzeltmeyi öner. Kullanıcının kodunu baştan yazma.
@@ -34,6 +34,9 @@ Betik İzmit için gerçek veriyle çalıştırıldı (2026-12-24). Mevcut istas
 `hazirla.py` bu CSV'lerden C++ uygulamasının girdisini üretir: `algorithm/izmit.in` ve node id'lerini
 otoparklara geri çeviren `algorithm/izmit_adaylar.csv`. Girdi formatı `cikti_yaz()`'da yazılı,
 `algorithm/input.hpp` ile aynı kalmalı.
+
+`haritala.py` seçilen node'ları HTML haritada gösterir. `duyarlilik.py` λ ve `hacim` tahminlerini oynatıp
+seçilme sıklığını sayar. Modelin, teorinin ve sonuçların tamamı `DOKUMANTASYON.md`'de; model değişirse güncelle.
 
 ## Algoritma
 
@@ -67,8 +70,8 @@ Yüzdeleri kullanıcı verir, toplamları 100'dür. Girdi dosyasında ceza yüzd
 
 ### 3. Arama
 
-K = 1 için bütün adaylar denenir (`Solution_k1`). K > 1 henüz yazılmadı; plan: greedy ile K istasyon
-seç, sonra simulated annealing (birini çıkar, birini koy), en iyiyi sakla.
+K = 1 için bütün adaylar denenir (`Solution_k1`). K > 1 için simulated annealing (`SolutionGeneral`):
+ilk K adaydan başlar, birini çıkarıp birini koyar, T 3 -> 0.001, gördüğü en iyiyi döndürür. Greedy yok.
 
 ## Parametreler (başlangıç tahminleri, `hazirla.py`'nin başında)
 
@@ -77,7 +80,7 @@ seç, sonra simulated annealing (birini çıkar, birini koy), en iyiyi sakla.
 | λ | trafik 200, nufus 350, trafo 200, ceza 350 m | etkinin yarıya indiği mesafe |
 | L, s | 100, 300 m | en uzun edge, piksel bağlama sınırı |
 
-Kapsama, seçilen talebin (trafik ya da nüfus) ağırlığını ve λ'sını kullanır.
+Kapsama, seçilen talebin ağırlığını ve λ'sını kullanır. Varsayılan nüfus, `--kapsama-talebi trafik` ile değişir.
 
 `hacim` birimsiz ve uydurma bir ölçektir:
 motorway 100, trunk 80, primary 60, secondary 35, tertiary 20, unclassified 10,
@@ -91,6 +94,8 @@ residential 5, living_street 3, service 2.
   yapılırsa eşit yüzdede bile biri diğerini ezer.
 - **Neden kapsama?** Yakın istasyonlar aynı talebi paylaştığı için birbirini zayıflatır. Ayrı bir
   minimum mesafe kısıtı yok.
+- **Neden kapsama talebi nüfus, trafik değil?** Nüfus paylaşılır: iki yakın istasyon aynı insanları
+  böler. Trafiğin çok olduğu yerde durmak ise her istasyon için ayrı ayrı avantajdır.
 - **Neden ceza ayrı bir etken?** Talep yeterince yüksekse mevcut istasyonun yakını da seçilebilsin.
 - **Neden ters graf?** İnsanlar istasyona geliyor (v -> i).
 - **Kuş uçuşu mesafe tehlikeli:** İzmit Körfezi'nin karşı kıyısı ve bölünmüş yolun karşısı yakın
@@ -105,8 +110,8 @@ residential 5, living_street 3, service 2.
 - 20 aday ve K = 3 ile 1140 konfigürasyonun hepsini dene; SA aynı sonucu bulmalı.
 - `calculate_score_fast`, yavaş ama basit `calculate_score` ile aynı sonucu vermeli.
 - Artımlı `Δ` yazılırsa her adımda baştan hesaplanan `F` ile karşılaştıran bir debug modu ekle.
-- λ ve `hacim` tahminlerini ±%5 (ve ±%20) oynat, her adayın seçilme sıklığına bak. Yüzdeleri oynatma,
-  onlar kullanıcının tercihi.
+- `duyarlilik.py` ile λ ve `hacim` tahminlerini ±%5 (ve ±%20) oynat. Yüzdeleri oynatma, onlar
+  kullanıcının tercihi.
 
 ## Sona bırakılanlar
 

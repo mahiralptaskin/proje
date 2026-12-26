@@ -25,12 +25,13 @@ struct Preprocess {
     double max_coverage = 0;                 // stationc istasyonun kapsamasi icin ust sinir
 
     Preprocess(const Input& input) {
+        std::cerr << "Preprocess begin." << std::endl;
         score.assign(input.candidatec, 0);
         dist.assign(input.candidatec, std::vector<double>(input.nodec, std::numeric_limits<double>::infinity()));
 
         // etkenlerin 0-1'e getirilmemis toplamlari
         std::vector<std::vector<double>> raw(input.weightc, std::vector<double>(input.candidatec));
-        std::vector<double> coverage(input.candidatec);
+        std::vector<double> coverage(input.candidatec);      // sadece max_coverage'i hesaplamak icin. 
 
         // insanlar istasyona geldigi icin ters grafta calisir.
         auto dijkstra = [&](int start) -> void {
@@ -81,13 +82,16 @@ struct Preprocess {
         for (int i = 0; i < std::min(input.stationc, input.candidatec); i++) {
             max_coverage += coverage[i];
         }
+        
+        
+        std::cerr << "Preprocess finished." << std::endl;
     }
 
     /// @brief Kapsamayi ve istasyonlarin kendi puanlarini tek bir puanda birlestirir.
     /// @param stations Secilen dugumler, yani istasyonlar.
     /// @param covered Istasyonlarin birlikte kapsadigi, 0-1'e getirilmemis toplam agirlik.
     /// @return 0-100 arasi puan.
-    double combine(const Input& input, const std::vector<int>& stations, double covered) const {
+    double combine(const Input& input, const std::vector<int>& stations, double covered) {
         double total = 0;
         for (int station : stations) {
             assert(input.to_id[station] != -1);

@@ -44,7 +44,7 @@ ETKENLER = {
 YARILANMA = {"trafik": 200, "nufus": 350, "trafo": 200, "ceza": 350}
 
 CEZA_BIRIMLERI = ("istasyon", "soket")
-TALEPLER = ("trafik", "nufus")
+TALEPLER = ("nufus", "trafik")
 
 
 # ------------------------------------------------------------ kullanıcı girdisi
@@ -209,20 +209,22 @@ def cikti_yaz(yol, g, etkenler, kapsama, adaylar, k):
         f.write(" ".join(map(str, adaylar)) + "\n")
 
 
-def main():
-    p = argparse.ArgumentParser(
-        description="Asıl uygulamanın girdisini hazırlar. Yüzde verilmezse hepsini sorar.")
+# ------------------------------------------------------------------------ ana
+
+def secenekleri_ekle(p):
+    """Modeli belirleyen seçenekler. duyarlilik.py de bunları kullanır."""
     for ad, aciklama in ETKENLER.items():
         p.add_argument(f"--{ad}", type=yuzde, metavar="YÜZDE", help=aciklama)
     p.add_argument("--ceza-birimi", choices=CEZA_BIRIMLERI,
                    help="ceza neye göre artsın (varsayılan: istasyon)")
     p.add_argument("--kapsama-talebi", choices=TALEPLER,
-                   help="kapsanan şey ne olsun (varsayılan: trafik)")
+                   help="kapsanan şey ne olsun (varsayılan: nufus)")
     p.add_argument("--k", type=pozitif, default=1, help="yeni istasyon sayısı (varsayılan: 1)")
     p.add_argument("--veri", type=Path, default=KOK / "veri")
-    p.add_argument("--cikti", type=Path, default=KOK / "algorithm" / "izmit.in")
-    a = p.parse_args()
 
+
+def secenekleri_tamamla(p, a):
+    """Yüzdeleri döndürür. Hiçbiri verilmediyse sorar, hatalıysa programı bitirir."""
     yuzdeler = {ad: getattr(a, ad) for ad in ETKENLER}
     if all(y is None for y in yuzdeler.values()):
         yuzdeler = yuzdeleri_sor()
@@ -234,19 +236,22 @@ def main():
         p.error("ya beş yüzdeyi de ver ya da hiçbirini verme")
     elif not toplam_100(yuzdeler):
         p.error(f"yüzdelerin toplamı {sum(yuzdeler.values()):g}, 100 olmalı")
-    ceza_birimi = a.ceza_birimi or CEZA_BIRIMLERI[0]
-    talep = a.kapsama_talebi or TALEPLER[0]
+    a.ceza_birimi = a.ceza_birimi or CEZA_BIRIMLERI[0]
+    a.kapsama_talebi = a.kapsama_talebi or TALEPLER[0]
+    return yuzdeler
 
+
+def yukle(p, a):
+    """CSV'leri okur. Döndürür: graf, aday node'ları, etkenlerin miktarları, otopark tablosu"""
     csv = {ad: pd.read_csv(a.veri / f"{ad}.csv")
            for ad in ("nodes", "edges", "otopark", "istasyon", "nufus", "trafo")}
-
     print("\nGraf")
     g = graf_kur(csv["nodes"], csv["edges"])
 
     # Aynı node'a düşen otoparklar tek aday olur.
-    otopark_node, _ = bagla(g, csv["otopark"])
-    adaylar = np.unique(otopark_node)
-    print(f"  {len(csv['otopark'])} otopark, {len(adaylar)} aday")
+    otopark = csv["otopark"].assign(node=bagla(g, csv["otopark"])[0])[["node", "lat", "lon"]]
+    adaylar = np.unique(otopark["node"])
+    print(f"  {len(otopark)} otopark, {len(adaylar)} aday")
     if a.k > len(adaylar):
         p.error(f"--k {a.k}, aday sayısından ({len(adaylar)}) büyük olamaz")
 
@@ -255,25 +260,40 @@ def main():
         "nufus": nufus_miktari(g, csv["nufus"]),
         "trafo": nokta_miktari(g, csv["trafo"]),
         "ceza": nokta_miktari(g, csv["istasyon"],
-                              csv["istasyon"]["soket"] if ceza_birimi == "soket" else None),
+                              csv["istasyon"]["soket"] if a.ceza_birimi == "soket" else None),
     }
+    return g, adaylar, miktar, otopark
+
+
+def etkenleri_kur(miktar, yuzdeler, talep, yarilanma):
+    """cikti_yaz'ın istediği (yarılanma, yüzde, miktarlar) üçlüleri: etkenler ve kapsama"""
+    # Yüzdesi 0 olan etken puanı değiştirmez, uygulamayı boşuna yavaşlatmasın.
+    etkenler = [(yarilanma[ad], -yuzdeler[ad] if ad == "ceza" else yuzdeler[ad], m)
+                for ad, m in miktar.items() if yuzdeler[ad] > 0]
+    return etkenler, (yarilanma[talep], yuzdeler["kapsama"], miktar[talep])
+
+
+def main():
+    p = argparse.ArgumentParser(
+        description="Asıl uygulamanın girdisini hazırlar. Yüzde verilmezse hepsini sorar.")
+    secenekleri_ekle(p)
+    p.add_argument("--cikti", type=Path, default=KOK / "algorithm" / "izmit.in")
+    a = p.parse_args()
+    yuzdeler = secenekleri_tamamla(p, a)
+    talep = a.kapsama_talebi
+    g, adaylar, miktar, otopark = yukle(p, a)
 
     print("\nEtken       yüzde  yarılanma  toplam miktar")
-    birim = {"trafik": "hacim*km", "nufus": "kişi", "trafo": "trafo", "ceza": ceza_birimi}
+    birim = {"trafik": "hacim*km", "nufus": "kişi", "trafo": "trafo", "ceza": a.ceza_birimi}
     for ad, m in miktar.items():
         print(f"  {ad:<9} {yuzdeler[ad]:>5g} {YARILANMA[ad]:>8} m  {m.sum():>12,.0f} {birim[ad]}")
     print(f"  {'kapsama':<9} {yuzdeler['kapsama']:>5g} {YARILANMA[talep]:>8} m  (talep: {talep})")
 
-    # Yüzdesi 0 olan etken puanı değiştirmez, uygulamayı boşuna yavaşlatmasın.
-    etkenler = [(YARILANMA[ad], -yuzdeler[ad] if ad == "ceza" else yuzdeler[ad], m)
-                for ad, m in miktar.items() if yuzdeler[ad] > 0]
-    kapsama = (YARILANMA[talep], yuzdeler["kapsama"], miktar[talep])
-    cikti_yaz(a.cikti, g, etkenler, kapsama, adaylar, a.k)
+    cikti_yaz(a.cikti, g, *etkenleri_kur(miktar, yuzdeler, talep, YARILANMA), adaylar, a.k)
 
     # Uygulama node id verir, bu dosya onu haritadaki otoparka geri çevirir.
     aday_csv = a.cikti.with_name(a.cikti.stem + "_adaylar.csv")
-    csv["otopark"].assign(node=otopark_node)[["node", "lat", "lon"]].sort_values(
-        "node", kind="stable").to_csv(aday_csv, index=False, lineterminator="\n")
+    otopark.sort_values("node", kind="stable").to_csv(aday_csv, index=False, lineterminator="\n")
     print(f"\nYazıldı: {a.cikti}\n         {aday_csv}")
 
 

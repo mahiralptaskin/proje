@@ -8,7 +8,7 @@
 
 // Puana etki eden tek bir etken (trafik, nufus, trafo, ceza, kapsama...).
 struct Factor {
-    double half_dist;             // yarilanma mesafesi: etki, her half_dist metrede yariya iner
+    double half_dist;             // yarilanma mesafesi: her half_dist metrede yariya iner
     double percent;               // etkenin puandaki yuzdesi. negatifse etken cezadir
     std::vector<double> weight;   // her bir dugumun agirligi
 
@@ -31,8 +31,9 @@ struct Input {
     std::vector<std::vector<std::pair<int, double>>> inv;
     std::vector<Factor> weights;    // her istasyon icin ayri ayri sayilan etkenler
     Factor capacity;                // kapsama: her dugum, yalnizca en yakin istasyonu icin bir kez sayilir
+                                    // buna kapasite ozelligi de denir.
     std::vector<int> candidates;
-    std::vector<int> to_id;         // dugum -> candidates icindeki sirasi. aday degilse -1
+    std::vector<int> to_id;         // to_id[dugum] = dugumun candidates icindeki sirasi. aday (candidate) degilse -1
 
     Input() {
         std::cin >> nodec >> edgec >> weightc >> candidatec >> stationc;
@@ -50,6 +51,7 @@ struct Input {
         assert(std::abs(percent_sum - 100) < 1e-6);
         assert(capacity.percent >= 0);
 
+        // Duz graf ve ters graf (komsuluk listesi)
         adj.assign(nodec, {});
         inv.assign(nodec, {});
         for (int cur_edge = 0; cur_edge < edgec; cur_edge++) {
@@ -66,5 +68,7 @@ struct Input {
             std::cin >> candidates[candidate_num];
             to_id[candidates[candidate_num]] = candidate_num;
         }
+
+        std::cerr << "Input sucsessfullly taken" << std::endl;
     }
 };
